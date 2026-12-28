@@ -48,14 +48,14 @@ class PicDeduper:
             if do_evaluation:
                 result = pdeval.evaluate(image_path, image_properties, index_store)
 
-                # TODO: Make evaluation() aware of weak data
                 # TODO: Detect .mov for .jpg (on creator + date + filename?)
 
                 if result.has_hash_dupes():
                     same_hash_paths = result.paths_with_same_hash()
-                    # same_hash_paths.add(image_path)
-                    same_hash_image_properties_dict = index_store.image_properties_dict_for_paths(same_hash_paths)
-                    assert self.fingerprinter.double_check_dupes(same_hash_image_properties_dict)
+                    matches = index_store.image_properties_dict_for_paths(same_hash_paths | {image_path})
+                    if not self.fingerprinter.double_check_dupes(matches):
+                        print(f"Skipping {image_path}: file hashes disagree")
+                        continue
                     print(f"! DUPE ! {image_path} is a file dupe of {result.paths_with_same_hash()}")
                     fixit = fixits.ExactDupeFixIt(self.platform, image_path, result.paths_with_same_hash())
                     # TODO: IF DUPE *AND* SAME:
@@ -63,6 +63,14 @@ class PicDeduper:
                     # TODO:   Add a ./DUPES/{filename}.txt with the original
                     if self.fixit_processor.process(fixit):
                         continue
+
+                if result.weak_metadata:
+                    reason = "Not enough image metadata to identify similar photos. Please review manually."
+                    print(f"Skipping {image_path}: {reason}")
+                    note = image_path + ".txt"
+                    if not self.platform.path_exists(note):
+                        self.platform.write_text_file(note, reason + "\n")
+                    continue
 
                 if result.has_incorrect_file_time():
                     file_ts, image_ts = result.incorrect_time_tuple
