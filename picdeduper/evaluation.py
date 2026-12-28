@@ -9,6 +9,7 @@ class EvaluationResult:
         self.same_core_filename = set()
         self.same_hash = set()
         self.same_image_properties = set()
+        self.weak_metadata = False
         self.incorrect_time_tuple = None  # (file_date, image_date)
 
     def add_same_filename(self, path: pds.Path):
@@ -49,7 +50,7 @@ class EvaluationResult:
             self.has_core_filename_dupes() or
             self.has_hash_dupes() or
             self.has_image_property_dupes() or
-            False)
+            self.weak_metadata)
 
 
 def _is_equal_property(key: str, a: pdc.PropertyDict, b: pdc.PropertyDict) -> bool:
@@ -67,18 +68,21 @@ def is_quick_signature_equal(a: pdc.PropertyDict, b: pdc.PropertyDict) -> bool:
     return True
 
 
+def _has_enough_metadata(props: pdc.PropertyDict) -> bool:
+    # A date and resolution alone can be shared by many unrelated photos.
+    return bool(props.get(pdc.KEY_IMAGE_RES) and props.get(pdc.KEY_IMAGE_DATE)
+                and (props.get(pdc.KEY_IMAGE_CREATOR) or props.get(pdc.KEY_IMAGE_LOC)
+                     or props.get(pdc.KEY_IMAGE_ANGLES)))
+
+
 def _is_likely_same_image(a: pdc.PropertyDict, b: pdc.PropertyDict) -> bool:
-    return (
-        _is_equal_property(pdc.KEY_IMAGE_RES, a, b) and
-        _is_equal_property(pdc.KEY_IMAGE_DATE, a, b) and
-        _is_equal_property(pdc.KEY_IMAGE_CREATOR, a, b) and
-        _is_equal_property(pdc.KEY_IMAGE_LOC, a, b) and
-        _is_equal_property(pdc.KEY_IMAGE_ANGLES, a, b) and
-        True)
+    keys = (pdc.KEY_IMAGE_RES, pdc.KEY_IMAGE_DATE, pdc.KEY_IMAGE_CREATOR,
+            pdc.KEY_IMAGE_LOC, pdc.KEY_IMAGE_ANGLES)
+    return _has_enough_metadata(a) and all(a.get(k) == b.get(k) for k in keys)
 
 
 def is_consistent_time(image_properties: pdc.PropertyDict) -> bool:
-    if not pdc.KEY_IMAGE_DATE in image_properties:
+    if not image_properties.get(pdc.KEY_IMAGE_DATE) or not image_properties.get(pdc.KEY_FILE_DATE):
         return True  # Not really a good situation. But we cannot do better.
     return pdt.time_strings_are_same_time(
         image_properties[pdc.KEY_IMAGE_DATE],
@@ -91,15 +95,19 @@ def evaluate(candidate_image_path: pds.Path, candidate_image_properties: pdc.Pro
     candidate_hash = candidate_image_properties[pdc.KEY_FILE_HASH]
     candidate_core_filename = candidate_image_properties[pdc.KEY_FILE_CORE_NAME]
 
-    if candidate_hash in index_store.by_hash:
-        result.paths_with_same_hash().update(
-            index_store.by_hash[candidate_hash])
+    data = index_store.data
+    if candidate_hash:
+        result.same_hash.update(data.by_hash.get(candidate_hash, ()))
+        result.same_hash.discard(candidate_image_path)
 
-    if candidate_core_filename in index_store.by_core_filename:
-        result.paths_with_same_core_filename().update(
-            index_store.by_core_filename[candidate_core_filename])
+    if not _has_enough_metadata(candidate_image_properties):
+        result.weak_metadata = True
+        return result
 
-    for other_image_path, other_image_properties in index_store.by_path.items():
+    result.same_core_filename.update(data.by_core_filename.get(candidate_core_filename, ()))
+    result.same_core_filename.discard(candidate_image_path)
+
+    for other_image_path, other_image_properties in data.by_path.items():
         if other_image_path == candidate_image_path:
             continue
         if _is_likely_same_image(candidate_image_properties, other_image_properties):
